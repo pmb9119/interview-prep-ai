@@ -1,0 +1,70 @@
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
+
+:root {
+  --kaplan-navy: #1B1464;
+  --kaplan-navy-dark: #120E45;
+  --kaplan-navy-light: #2A2080;
+  --kaplan-magenta: #E6007E;
+  --kaplan-magenta-dark: #C4006B;
+  --kaplan-magenta-light: #FF2D9B;
+  --kaplan-white: #FFFFFF;
+  --kaplan-gray-50: #F8F9FC;
+  --kaplan-gray-100: #F0F1F6;
+  --kaplan-gray-200: #E2E4ED;
+  --kaplan-gray-300: #C5C8D8;
+  --kaplan-gray-400: #9498B0;
+  --kaplan-gray-500: #6B7094;
+  --kaplan-gray-600: #4A4E6A;
+  --kaplan-gray-700: #2E3148;
+  --kaplan-success: #10B981;
+  --kaplan-warning: #F59E0B;
+  --kaplan-error: #EF4444;
+}
+
+* {
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
+}
+
+body {
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  background: var(--kaplan-gray-50);
+  color: var(--kaplan-gray-700);
+}
+
+#root {
+  min-height: 100vh;
+}
+
+@keyframes fadeIn {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes blink {
+  0%, 100% { opacity: 0.3; }
+  50% { opacity: 1; }
+}
+
+::selection {
+  background: rgba(230, 0, 126, 0.15);
+  color: var(--kaplan-navy);
+}
+
+::-webkit-scrollbar { width: 6px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: var(--kaplan-gray-300); border-radius: 3px; }
+::-webkit-scrollbar-thumb:hover { background: var(--kaplan-gray-400); }
+
+textarea:focus, input:focus {
+  outline: none;
+  border-color: var(--kaplan-magenta) !important;
+  box-shadow: 0 0 0 3px rgba(230, 0, 126, 0.1);
+}
+
+textarea::placeholder, input::placeholder {
+  color: var(--kaplan-gray-400);
+}
