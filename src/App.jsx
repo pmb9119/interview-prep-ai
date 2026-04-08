@@ -37,14 +37,14 @@ export default function App() {
           fontSize: 48, fontWeight: 800, color: "#1B1464", lineHeight: 1.15,
           letterSpacing: "-0.03em", marginBottom: 16, marginTop: 32,
         }}>
-          Interview Prep <span style={{ color: "#E6007E" }}>AI</span>
+          Interview <span style={{ color: "#E6007E" }}>Intelligence</span>
         </h1>
         <p style={{
           fontSize: 18, color: "#6B7094", lineHeight: 1.6, maxWidth: 560,
           margin: "0 auto 48px",
         }}>
-          Practice with an AI interviewer that adapts to your resume, the job description,
-          and the company's real interview style. Get scored feedback to level up fast.
+          Practice with realistic interviews shaped by 20,000+ real questions from actual hiring processes.
+          Get scored feedback across 6 dimensions to level up fast.
         </p>
 
         <div style={{ display: "flex", gap: 20, justifyContent: "center", flexWrap: "wrap" }}>
@@ -69,7 +69,7 @@ export default function App() {
               Practice Interview
             </span>
             <span style={{ fontSize: 13, color: "#6B7094", lineHeight: 1.5 }}>
-              Simulate a real interview with AI. Get scored across 6 dimensions.
+              Practice with questions drawn from real interviews. Scored across 6 dimensions.
             </span>
           </Link>
 
@@ -108,8 +108,8 @@ export default function App() {
           marginTop: 64, textAlign: "left",
         }}>
           {[
-            { title: "Company Intel", desc: "Auto-detects companies like Google, Amazon, McKinsey and tailors questions to their real interview style." },
-            { title: "Adaptive Difficulty", desc: "Choose standard, challenging, or intense. The AI adjusts its probing, pushback, and expectations." },
+            { title: "Question Intelligence", desc: "Predicted questions powered by 20,000+ verified interviews across 15 industries, with confidence scoring." },
+            { title: "Adaptive Difficulty", desc: "Standard, challenging, or intense. Interviewers probe deeper, push back harder, and raise the bar." },
             { title: "6-Dimension Scoring", desc: "Get scored on Content Quality, Structure, Specificity, Communication, Confidence, and Role Relevance." },
           ].map((f, i) => (
             <div key={i} style={{ padding: "24px", borderRadius: 12, background: "white", border: "1px solid #E2E4ED" }}>
@@ -130,7 +130,7 @@ export default function App() {
         padding: "24px 32px", textAlign: "center",
         borderTop: "1px solid #E2E4ED", color: "#9498B0", fontSize: 12,
       }}>
-        Career Navigator Interview Prep AI &middot; Powered by Kaplan
+        Career Navigator Interview Intelligence &middot; Powered by Kaplan
       </footer>
     </div>
   )

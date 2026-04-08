@@ -1,6 +1,12 @@
 import { useState, useRef, useEffect, useCallback } from "react";
 import { Link } from "react-router-dom";
 import CareerNavigatorLogo from "./CareerNavigatorLogo";
+import QuestionPredictions from "./QuestionPredictions";
+import {
+  INDUSTRIES, LEVELS, STAGES, ROLE_FUNCTIONS,
+  INDUSTRY_MATRIX, SENIORITY_DISTRIBUTION, STAGE_DATA,
+  predictQuestions, getRelevantChains,
+} from "../data/questionIntelligence";
 
 const RAG_DB = {
   google: { coverage: "strong", notes: "Structured rubric-based interviews. Googleyness + Leadership focus." },
@@ -53,6 +59,13 @@ export default function InterviewPrepAI() {
   const [interviewerLevel, setInterviewerLevel] = useState("peer");
   const [ragMatch, setRagMatch] = useState(null);
 
+  // Question Intelligence
+  const [industry, setIndustry] = useState("");
+  const [level, setLevel] = useState("");
+  const [roleFunction, setRoleFunction] = useState("");
+  const [stage, setStage] = useState("");
+  const [predictions, setPredictions] = useState([]);
+
   const [msgs, setMsgs] = useState([]);
   const [thinking, setThinking] = useState(false);
   const [started, setStarted] = useState(false);
@@ -63,9 +76,77 @@ export default function InterviewPrepAI() {
   const [fbLoading, setFbLoading] = useState(false);
   const [apiError, setApiError] = useState(null);
 
+  // Demo mode - auto-generates candidate responses
+  const [demoMode, setDemoMode] = useState(false);
+  const demoRef = useRef(false);
+
+  // Audio mode
+  const [audioMode, setAudioMode] = useState(false);
+  const [isListening, setIsListening] = useState(false);
+  const [isSpeaking, setIsSpeaking] = useState(false);
+  const recognitionRef = useRef(null);
+  const audioRef = useRef(null);
+
   const convoRef = useRef([]);
   const timerRef = useRef(null);
   const endRef = useRef(null);
+
+  // ElevenLabs TTS
+  const speakText = useCallback(async (text) => {
+    const key = import.meta.env.VITE_ELEVENLABS_API_KEY;
+    if (!key) return;
+    setIsSpeaking(true);
+    try {
+      const r = await fetch("https://api.elevenlabs.io/v1/text-to-speech/21m00Tcm4TlvDq8ikWAM", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "xi-api-key": key },
+        body: JSON.stringify({
+          text,
+          model_id: "eleven_multilingual_v2",
+          voice_settings: { stability: 0.5, similarity_boost: 0.75 },
+        }),
+      });
+      if (!r.ok) { setIsSpeaking(false); return; }
+      const blob = await r.blob();
+      const url = URL.createObjectURL(blob);
+      if (audioRef.current) { audioRef.current.pause(); URL.revokeObjectURL(audioRef.current.src); }
+      const audio = new Audio(url);
+      audioRef.current = audio;
+      audio.onended = () => { setIsSpeaking(false); URL.revokeObjectURL(url); };
+      audio.onerror = () => { setIsSpeaking(false); URL.revokeObjectURL(url); };
+      audio.play();
+    } catch { setIsSpeaking(false); }
+  }, []);
+
+  // Web Speech API STT
+  const startListening = useCallback(() => {
+    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SR) { setApiError("Speech recognition not supported in this browser."); return; }
+    const recognition = new SR();
+    recognition.continuous = false;
+    recognition.interimResults = true;
+    recognition.lang = "en-US";
+    let finalTranscript = "";
+    recognition.onresult = (e) => {
+      let interim = "";
+      for (let i = e.resultIndex; i < e.results.length; i++) {
+        if (e.results[i].isFinal) finalTranscript += e.results[i][0].transcript;
+        else interim += e.results[i][0].transcript;
+      }
+      setTyped(finalTranscript + interim);
+    };
+    recognition.onend = () => { setIsListening(false); };
+    recognition.onerror = () => { setIsListening(false); };
+    recognitionRef.current = recognition;
+    recognition.start();
+    setIsListening(true);
+    setTyped("");
+  }, []);
+
+  const stopListening = useCallback(() => {
+    if (recognitionRef.current) recognitionRef.current.stop();
+    setIsListening(false);
+  }, []);
 
   useEffect(() => {
     if (jobDesc) { const c = findCompany(jobDesc); setRagMatch(c ? { company: c, ...RAG_DB[c] } : null); }
@@ -90,7 +171,12 @@ export default function InterviewPrepAI() {
     try {
       const r = await fetch("https://api.anthropic.com/v1/messages", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          "x-api-key": import.meta.env.VITE_ANTHROPIC_API_KEY,
+          "anthropic-version": "2023-06-01",
+          "anthropic-dangerous-direct-browser-access": "true",
+        },
         body: JSON.stringify({ model: "claude-sonnet-4-20250514", max_tokens: 1000, system, messages }),
       });
       if (!r.ok) {
@@ -122,6 +208,27 @@ export default function InterviewPrepAI() {
     };
     const roleContext = interviewerRole ? `\nYour specific role/title: ${interviewerRole}.` : "";
     const levelContext = levelDescriptions[interviewerLevel] || levelDescriptions["peer"];
+
+    // Question Intelligence: predicted questions for this context
+    const topQuestions = predictions.length > 0 ? predictions : predictQuestions({ industry, roleFunction, level, stage, interviewerLevel }, 10);
+    const questionList = topQuestions.slice(0, 10).map((q, i) => `${i+1}. [${q.tier}, ${q.confidence}%] ${q.text}`).join("\n");
+
+    // Progression chains relevant to this context
+    const chains = getRelevantChains({ industry, level });
+    const chainText = chains.slice(0, 5).map(c => `- ${c.name}: ${c.trigger} → ${c.steps.join(" → ")}`).join("\n");
+
+    // Industry question distribution
+    const indMatrix = industry ? INDUSTRY_MATRIX[industry] : null;
+    const indDistText = indMatrix ? `\nINDUSTRY QUESTION MIX (${industry}): Behavioral ${indMatrix.behavioral}%, Technical ${indMatrix.technical}%, Case ${indMatrix.case}%, Culture Fit ${indMatrix.cultureFit}%, Strategic ${indMatrix.strategic}%, Situational ${indMatrix.situational}%` : "";
+
+    // Seniority distribution
+    const senDist = level ? SENIORITY_DISTRIBUTION[level] : null;
+    const senText = senDist ? `\nSENIORITY MIX (${level}): Behavioral ${senDist.behavioral}%, Technical ${senDist.technical}%, Strategic ${senDist.strategic}%, Culture Fit ${senDist.cultureFit}%` : "";
+
+    // Stage info
+    const stageInfo = stage ? STAGE_DATA[stage] : null;
+    const stageText = stageInfo ? `\nSTAGE (${stage}, ${stageInfo.predictability}% predictable): Behavioral ${stageInfo.behavioral}%, Technical ${stageInfo.technical}%, Strategic ${stageInfo.strategic}%, Culture Fit ${stageInfo.cultureFit}%` : "";
+
     return `You are a realistic job interviewer conducting a ${interviewType} interview.
 
 INTERVIEWER PERSONA:
@@ -133,19 +240,62 @@ RESUME: ${resume}
 JOB DESCRIPTION: ${jobDesc}
 
 CONFIG: Type=${interviewType}, Difficulty=${difficulty}, Duration=${duration}min, Extra=${extraContext||"none"}${rag}
+${industry ? `Industry: ${industry}` : ""}${level ? `, Candidate Level: ${level}` : ""}${roleFunction ? `, Function: ${roleFunction}` : ""}${stage ? `, Stage: ${stage}` : ""}
+${indDistText}${senText}${stageText}
+
+PREDICTED HIGH-PROBABILITY QUESTIONS (use these as your primary question bank, adapting naturally):
+${questionList}
+
+FOLLOW-UP PROGRESSION CHAINS (use these patterns when probing deeper):
+${chainText}
 
 RULES:
 - Stay in character as the interviewer at all times
 - Ask ONE question per turn, wait for response
 - Start with brief intro (your name, role, interview structure)
+- Draw primarily from the predicted questions above, but adapt wording naturally
+- Use the question type distribution for your industry/seniority/stage to guide variety
+- When a candidate gives a vague answer, use a relevant progression chain to probe deeper
 - Progress: rapport > core competency > deeper probing > wrap-up
-- Follow up based on actual answers, don't use scripted sequences
 - Probe vague answers for specifics, metrics, outcomes
 - If "intense" difficulty, push back and challenge weak answers
 - Keep responses to 2-4 sentences max
 - After 5-7 questions, begin wrapping up
 - NEVER break character or mention you are AI`;
-  }, [resume, jobDesc, interviewType, duration, difficulty, extraContext, ragMatch, interviewerRole, interviewerLevel]);
+  }, [resume, jobDesc, interviewType, duration, difficulty, extraContext, ragMatch, interviewerRole, interviewerLevel, industry, level, roleFunction, stage, predictions]);
+
+  // Keep demoRef in sync with demoMode state
+  useEffect(() => { demoRef.current = demoMode; }, [demoMode]);
+
+  const sendRef = useRef(null);
+
+  const demoPrompt = useCallback(() => `You are a job candidate in a mock interview. Respond naturally and convincingly as this person.
+
+RESUME: ${resume}
+
+RULES:
+- Answer in first person as the candidate described in the resume
+- Give specific, realistic answers with concrete details from the resume
+- Use the STAR method when appropriate (Situation, Task, Action, Result)
+- Include realistic metrics, team sizes, and outcomes
+- Sound natural and conversational, not robotic
+- Keep answers to 3-5 sentences
+- Show personality — be confident but not arrogant`, [resume]);
+
+  const triggerDemoResponse = useCallback(async () => {
+    if (!demoRef.current) return;
+    await new Promise(r => setTimeout(r, 1800));
+    if (!demoRef.current) return;
+    // Build convo from interviewer's perspective (swap roles for the candidate AI)
+    const demoConvo = convoRef.current.map(m => ({
+      role: m.role === "assistant" ? "user" : "assistant",
+      content: m.content,
+    }));
+    const reply = await callAI(demoConvo, demoPrompt());
+    if (reply && demoRef.current && sendRef.current) {
+      sendRef.current(reply);
+    }
+  }, [callAI, demoPrompt]);
 
   const send = useCallback(async (text) => {
     if (!text.trim() || thinking) return;
@@ -159,9 +309,14 @@ RULES:
       convoRef.current.push({ role: "assistant", content: ai });
       setMsgs(p => [...p, { role: "assistant", text: ai, time }]);
       setQCount(q => q + 1);
+      if (audioMode) speakText(ai);
+      if (demoRef.current) triggerDemoResponse();
     }
     setThinking(false);
-  }, [time, thinking, callAI, sysPrompt]);
+  }, [time, thinking, callAI, sysPrompt, audioMode, speakText, triggerDemoResponse]);
+
+  // Keep sendRef in sync
+  useEffect(() => { sendRef.current = send; }, [send]);
 
   const begin = useCallback(async () => {
     setStarted(true);
@@ -176,9 +331,11 @@ RULES:
         { role: "assistant", content: ai },
       ];
       setMsgs([{ role: "assistant", text: ai, time: 0 }]);
+      if (audioMode) speakText(ai);
+      if (demoRef.current) triggerDemoResponse();
     }
     setThinking(false);
-  }, [callAI, sysPrompt]);
+  }, [callAI, sysPrompt, audioMode, speakText, triggerDemoResponse]);
 
   const endSession = useCallback(async () => {
     clearInterval(timerRef.current);
@@ -217,8 +374,11 @@ RULES:
     setStep(full ? "setup" : "configure");
     setMsgs([]); setTime(0); setStarted(false); setQCount(0);
     setFeedback(null); setTyped(""); setApiError(null);
+    setIsListening(false); setIsSpeaking(false);
+    if (recognitionRef.current) recognitionRef.current.stop();
+    if (audioRef.current) { audioRef.current.pause(); audioRef.current = null; }
     convoRef.current = [];
-    if (full) { setResume(""); setJobDesc(""); setRagMatch(null); setInterviewerRole(""); setInterviewerLevel("peer"); }
+    if (full) { setResume(""); setJobDesc(""); setRagMatch(null); setInterviewerRole(""); setInterviewerLevel("peer"); setIndustry(""); setLevel(""); setRoleFunction(""); setStage(""); setPredictions([]); }
   };
 
   const ScoreRing = ({ score, size = 110 }) => {
@@ -236,14 +396,14 @@ RULES:
     );
   };
 
-  const btn = (label, onClick, primary, disabled) => (
+  const btn = (label, onClick, primary, disabled, stretch) => (
     <button onClick={onClick} disabled={disabled} style={{
       padding: "14px 28px", borderRadius: 12,
       border: primary ? "none" : `1px solid ${S.border}`,
       background: primary ? (disabled ? S.gray200 : `linear-gradient(135deg, ${S.magenta}, ${S.magentaLight})`) : S.white,
       color: primary ? (disabled ? S.gray400 : S.white) : S.gray500,
       fontSize: 14, fontWeight: 700, cursor: disabled ? "not-allowed" : "pointer",
-      fontFamily: "inherit", transition: "all 0.2s", flex: primary ? 1 : undefined,
+      fontFamily: "inherit", transition: "all 0.2s", flex: stretch ? 1 : undefined,
       boxShadow: primary && !disabled ? "0 4px 16px rgba(230, 0, 126, 0.25)" : "none",
     }}>{label}</button>
   );
@@ -280,12 +440,11 @@ RULES:
             <CareerNavigatorLogo size="small" />
           </Link>
           <div style={{ width: 1, height: 24, background: S.gray200 }} />
-          <span style={{ fontSize: 14, fontWeight: 600, color: S.navy }}>Interview Prep</span>
-          <span style={{ fontSize: 10, color: S.gray400, fontWeight: 500, padding: "2px 8px", borderRadius: 10, background: S.gray100 }}>AI</span>
+          <span style={{ fontSize: 14, fontWeight: 600, color: S.navy }}>Interview Intelligence</span>
         </div>
         <div style={{ display: "flex", gap: 3 }}>
-          {["Setup", "Config", "Interview", "Feedback"].map((s, i) => {
-            const idx = ["setup","configure","interview","feedback"].indexOf(step);
+          {["Setup", "Config", "Intel", "Interview", "Feedback"].map((s, i) => {
+            const idx = ["setup","configure","intelligence","interview","feedback"].indexOf(step);
             return (
               <div key={s} style={{ display: "flex", alignItems: "center", gap: 3 }}>
                 <div style={{
@@ -294,7 +453,7 @@ RULES:
                   background: idx === i ? S.magenta : idx > i ? "rgba(230,0,126,0.12)" : S.gray100,
                   color: idx === i ? S.white : idx > i ? S.magenta : S.gray400,
                 }}>{i + 1}</div>
-                {i < 3 && <div style={{ width: 16, height: 1, background: idx > i ? "rgba(230,0,126,0.3)" : S.gray200 }} />}
+                {i < 4 && <div style={{ width: 16, height: 1, background: idx > i ? "rgba(230,0,126,0.3)" : S.gray200 }} />}
               </div>
             );
           })}
@@ -376,14 +535,47 @@ RULES:
             {card(<>{sectionLabel("Difficulty")}<div style={{ display:"flex",gap:6 }}>{["standard","challenging","intense"].map(d => pill(d, difficulty===d, () => setDifficulty(d)))}</div></>)}
           </div>
           {card(<>
+            {sectionLabel("Industry")}
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginBottom: 12 }}>
+              {INDUSTRIES.map(ind => pill(ind, industry === ind, () => setIndustry(industry === ind ? "" : ind)))}
+            </div>
+            {sectionLabel("Seniority Level")}
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginBottom: 12 }}>
+              {LEVELS.map(l => pill(l, level === l, () => setLevel(level === l ? "" : l)))}
+            </div>
+            {sectionLabel("Role Function")}
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginBottom: 12 }}>
+              {ROLE_FUNCTIONS.map(rf => pill(rf, roleFunction === rf, () => setRoleFunction(roleFunction === rf ? "" : rf)))}
+            </div>
+            {sectionLabel("Interview Stage")}
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+              {STAGES.map(s => pill(s, stage === s, () => setStage(stage === s ? "" : s)))}
+            </div>
+          </>, { marginBottom: 16 })}
+          {card(<>
             {sectionLabel("Additional context (optional)")}
             <textarea value={extraContext} onChange={e => setExtraContext(e.target.value)}
               placeholder="e.g., 'Panel with hiring manager', 'Focus on leadership principles'..."
               style={{ width: "100%", height: 60, padding: 12, borderRadius: 10, background: S.gray50, border: `1px solid ${S.border}`, color: S.gray700, fontSize: 12, resize: "none", fontFamily: "inherit", boxSizing: "border-box" }} />
           </>, { marginBottom: 20 })}
           <div style={{ display: "flex", gap: 10 }}>
-            {btn("Back", () => setStep("setup"), false)}
-            {btn("Start Interview", () => setStep("interview"), true)}
+            {btn("Back", () => setStep("setup"), false, false, false)}
+            {btn("View Question Intelligence", () => {
+              const preds = predictQuestions({ industry, roleFunction, level, stage, interviewerLevel }, 20);
+              setPredictions(preds);
+              setStep("intelligence");
+            }, true, false, true)}
+          </div>
+        </div>
+      )}
+
+      {/* INTELLIGENCE */}
+      {step === "intelligence" && (
+        <div style={{ maxWidth: 740, margin: "0 auto", padding: "36px 28px", animation: "fadeIn 0.3s ease" }}>
+          <QuestionPredictions predictions={predictions} stage={stage} onClose={null} />
+          <div style={{ display: "flex", gap: 10, marginTop: 20 }}>
+            {btn("Back to Config", () => setStep("configure"), false, false, false)}
+            {btn("Start Interview", () => setStep("interview"), true, false, true)}
           </div>
         </div>
       )}
@@ -396,23 +588,137 @@ RULES:
               <span style={{ fontFamily: "monospace", fontSize: 16, fontWeight: 600, color: S.magenta }}>{fmt(time)}</span>
               <span style={{ fontSize: 11, color: S.gray400 }}>{interviewType} &middot; {interviewerLevel.replace("_"," ")} &middot; {duration}min &middot; {difficulty}</span>
             </div>
-            {started && <button onClick={endSession} style={{ padding: "6px 16px", borderRadius: 8, border: "1px solid rgba(239,68,68,0.3)", background: "rgba(239,68,68,0.06)", color: S.error, fontSize: 11, fontWeight: 600, cursor: "pointer", fontFamily: "inherit" }}>End Interview</button>}
+            <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+              {/* Interviewer voice toggle */}
+              <button onClick={() => { setAudioMode(!audioMode); if (audioRef.current) audioRef.current.pause(); }}
+                title={audioMode ? "Interviewer: Voice (click to switch to text)" : "Interviewer: Text (click to switch to voice)"}
+                style={{
+                  display: "flex", alignItems: "center", gap: 5, padding: "5px 12px", borderRadius: 8,
+                  border: `1px solid ${audioMode ? S.magenta : S.border}`,
+                  background: audioMode ? "rgba(230,0,126,0.06)" : S.white,
+                  color: audioMode ? S.magenta : S.gray400, fontSize: 10, fontWeight: 600,
+                  cursor: "pointer", fontFamily: "inherit",
+                }}>
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                  <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/>
+                  {audioMode && <><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/></>}
+                  {!audioMode && <><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></>}
+                </svg>
+                {audioMode ? "Voice" : "Text"}
+              </button>
+              {isSpeaking && (
+                <span style={{ fontSize: 10, color: S.magenta, fontWeight: 600, display: "flex", alignItems: "center", gap: 4 }}>
+                  <span style={{ display: "inline-flex", gap: 2 }}>
+                    {[0,1,2].map(i => <span key={i} style={{ width: 3, height: 10, borderRadius: 1, background: S.magenta, animation: `blink 0.8s ease ${i*0.15}s infinite` }} />)}
+                  </span>
+                  Speaking
+                </span>
+              )}
+              {started && <button onClick={endSession} style={{ padding: "5px 14px", borderRadius: 8, border: "1px solid rgba(239,68,68,0.3)", background: "rgba(239,68,68,0.06)", color: S.error, fontSize: 10, fontWeight: 600, cursor: "pointer", fontFamily: "inherit" }}>End</button>}
+            </div>
           </div>
 
           {!started ? (
-            <div style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 20 }}>
-              <div style={{
-                width: 64, height: 64, borderRadius: 16,
-                background: "linear-gradient(135deg, #E6007E, #FF2D9B)",
-                display: "flex", alignItems: "center", justifyContent: "center",
-              }}>
-                <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="white" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                  <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
-                </svg>
+            <div style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 24, padding: "0 28px" }}>
+              <h2 style={{ fontSize: 22, fontWeight: 700, margin: 0, color: S.navy }}>Choose your interview mode</h2>
+              <p style={{ color: S.gray500, fontSize: 13, textAlign: "center", maxWidth: 440, lineHeight: 1.6, margin: 0 }}>
+                Select how the interviewer communicates with you, and how you'd like to respond. You can switch either at any time during the interview.
+              </p>
+
+              {/* Interviewer output mode */}
+              <div style={{ width: "100%", maxWidth: 440 }}>
+                <div style={{ fontSize: 11, fontWeight: 600, color: S.gray400, letterSpacing: 0.5, textTransform: "uppercase", marginBottom: 8 }}>Interviewer output</div>
+                <div style={{ display: "flex", gap: 10 }}>
+                  <button onClick={() => setAudioMode(false)} style={{
+                    flex: 1, padding: "16px 14px", borderRadius: 12, cursor: "pointer", fontFamily: "inherit",
+                    border: !audioMode ? `2px solid ${S.magenta}` : `1px solid ${S.border}`,
+                    background: !audioMode ? "rgba(230,0,126,0.04)" : S.white,
+                    textAlign: "center", transition: "all 0.2s",
+                  }}>
+                    <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke={!audioMode ? S.magenta : S.gray400} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ marginBottom: 6 }}>
+                      <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
+                    </svg>
+                    <div style={{ fontSize: 13, fontWeight: 600, color: !audioMode ? S.navy : S.gray500 }}>Text only</div>
+                    <div style={{ fontSize: 11, color: S.gray400, marginTop: 2 }}>Read responses on screen</div>
+                  </button>
+                  <button onClick={() => setAudioMode(true)} style={{
+                    flex: 1, padding: "16px 14px", borderRadius: 12, cursor: "pointer", fontFamily: "inherit",
+                    border: audioMode ? `2px solid ${S.magenta}` : `1px solid ${S.border}`,
+                    background: audioMode ? "rgba(230,0,126,0.04)" : S.white,
+                    textAlign: "center", transition: "all 0.2s",
+                  }}>
+                    <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke={audioMode ? S.magenta : S.gray400} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ marginBottom: 6 }}>
+                      <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/>
+                      <path d="M15.54 8.46a5 5 0 0 1 0 7.07"/>
+                      <path d="M19.07 4.93a10 10 0 0 1 0 14.14"/>
+                    </svg>
+                    <div style={{ fontSize: 13, fontWeight: 600, color: audioMode ? S.navy : S.gray500 }}>Voice</div>
+                    <div style={{ fontSize: 11, color: S.gray400, marginTop: 2 }}>Hear responses spoken aloud</div>
+                  </button>
+                </div>
               </div>
-              <h2 style={{ fontSize: 20, fontWeight: 600, margin: 0, color: S.navy }}>Ready?</h2>
-              <p style={{ color: S.gray500, fontSize: 13, textAlign: "center", maxWidth: 380 }}>Your AI interviewer will introduce themselves. Type your responses below.</p>
-              {btn("Begin Interview", begin, true)}
+
+              {/* Candidate input mode info */}
+              <div style={{ width: "100%", maxWidth: 440 }}>
+                <div style={{ fontSize: 11, fontWeight: 600, color: S.gray400, letterSpacing: 0.5, textTransform: "uppercase", marginBottom: 8 }}>Your input</div>
+                <div style={{
+                  padding: "14px 16px", borderRadius: 12, background: "rgba(27,20,100,0.03)",
+                  border: `1px solid ${S.border}`, display: "flex", alignItems: "center", gap: 12,
+                }}>
+                  <div style={{ display: "flex", gap: 6, flexShrink: 0 }}>
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke={S.gray500} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                      <polyline points="4 7 4 4 20 4 20 7"/><line x1="9" y1="20" x2="15" y2="20"/><line x1="12" y1="4" x2="12" y2="20"/>
+                    </svg>
+                    <span style={{ color: S.gray300 }}>+</span>
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke={S.gray500} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                      <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/>
+                      <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
+                    </svg>
+                  </div>
+                  <div>
+                    <div style={{ fontSize: 13, fontWeight: 500, color: S.gray700 }}>Type or speak — your choice</div>
+                    <div style={{ fontSize: 11, color: S.gray400, marginTop: 2 }}>
+                      {audioMode
+                        ? "A mic button will appear alongside the text input. Use either at any time."
+                        : "Select Voice above to enable the mic button, or type your responses."}
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* Demo mode toggle */}
+              <div style={{ width: "100%", maxWidth: 440 }}>
+                <button onClick={() => setDemoMode(!demoMode)} style={{
+                  width: "100%", padding: "12px 16px", borderRadius: 12, cursor: "pointer", fontFamily: "inherit",
+                  border: demoMode ? `2px solid ${S.navy}` : `1px solid ${S.border}`,
+                  background: demoMode ? "rgba(27,20,100,0.04)" : S.white,
+                  display: "flex", alignItems: "center", gap: 12, textAlign: "left", transition: "all 0.2s",
+                }}>
+                  <div style={{
+                    width: 36, height: 20, borderRadius: 10, position: "relative", flexShrink: 0,
+                    background: demoMode ? S.navy : S.gray200, transition: "background 0.2s",
+                  }}>
+                    <div style={{
+                      width: 16, height: 16, borderRadius: 8, background: S.white,
+                      position: "absolute", top: 2, left: demoMode ? 18 : 2, transition: "left 0.2s",
+                      boxShadow: "0 1px 3px rgba(0,0,0,0.2)",
+                    }} />
+                  </div>
+                  <div>
+                    <div style={{ fontSize: 13, fontWeight: 600, color: demoMode ? S.navy : S.gray500 }}>Demo Mode</div>
+                    <div style={{ fontSize: 11, color: S.gray400, marginTop: 1 }}>
+                      AI auto-responds as the candidate using the resume. Great for demos and walkthroughs.
+                    </div>
+                  </div>
+                </button>
+              </div>
+
+              <div style={{ marginTop: 4 }}>
+                {btn("Begin Interview", begin, true)}
+              </div>
+              <p style={{ fontSize: 11, color: S.gray400, margin: 0, textAlign: "center" }}>
+                You can switch between text and voice at any time using the controls in the toolbar.
+              </p>
             </div>
           ) : (
             <>
@@ -446,17 +752,41 @@ RULES:
                 </div>
               </div>
               <div style={{ padding: "14px 28px", borderTop: `1px solid ${S.border}`, background: S.white }}>
-                <div style={{ maxWidth: 640, margin: "0 auto", display: "flex", gap: 8 }}>
+                <div style={{ maxWidth: 640, margin: "0 auto", display: "flex", gap: 8, alignItems: "center" }}>
+                  {/* Mic button (audio mode) */}
+                  {audioMode && (
+                    <button onClick={isListening ? stopListening : startListening}
+                      disabled={thinking || isSpeaking}
+                      style={{
+                        width: 44, height: 44, borderRadius: 12, border: "none", flexShrink: 0,
+                        background: isListening
+                          ? `linear-gradient(135deg, ${S.error}, #F87171)`
+                          : (thinking || isSpeaking) ? S.gray100
+                          : `linear-gradient(135deg, ${S.magenta}, ${S.magentaLight})`,
+                        color: (thinking || isSpeaking) ? S.gray400 : S.white,
+                        cursor: (thinking || isSpeaking) ? "not-allowed" : "pointer",
+                        display: "flex", alignItems: "center", justifyContent: "center",
+                        boxShadow: isListening ? "0 0 0 3px rgba(239,68,68,0.3)" : "none",
+                        animation: isListening ? "pulse 1.5s ease infinite" : "none",
+                      }}>
+                      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                        <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/>
+                        <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
+                        <line x1="12" y1="19" x2="12" y2="23"/>
+                        <line x1="8" y1="23" x2="16" y2="23"/>
+                      </svg>
+                    </button>
+                  )}
                   <input type="text" value={typed} onChange={e => setTyped(e.target.value)}
-                    onKeyDown={e => { if (e.key === "Enter" && !thinking) send(typed); }}
-                    placeholder={thinking ? "Interviewer is thinking..." : "Type your response and press Enter..."}
+                    onKeyDown={e => { if (e.key === "Enter" && !thinking) { if (isListening) stopListening(); send(typed); } }}
+                    placeholder={isListening ? "Listening... speak now" : thinking ? "Interviewer is thinking..." : isSpeaking ? "Interviewer is speaking..." : audioMode ? "Speak or type your response..." : "Type your response and press Enter..."}
                     disabled={thinking}
                     style={{
                       flex: 1, padding: "12px 14px", borderRadius: 10, background: S.gray50,
-                      border: `1px solid ${S.border}`, color: S.gray700, fontSize: 13,
+                      border: `1px solid ${isListening ? S.magenta : S.border}`, color: S.gray700, fontSize: 13,
                       fontFamily: "inherit", boxSizing: "border-box", opacity: thinking ? 0.5 : 1,
                     }} />
-                  <button onClick={() => send(typed)} disabled={!typed.trim() || thinking} style={{
+                  <button onClick={() => { if (isListening) stopListening(); send(typed); }} disabled={!typed.trim() || thinking} style={{
                     padding: "12px 20px", borderRadius: 10, border: "none",
                     background: typed.trim() && !thinking ? `linear-gradient(135deg, ${S.magenta}, ${S.magentaLight})` : S.gray100,
                     color: typed.trim() && !thinking ? S.white : S.gray400,
@@ -539,8 +869,8 @@ RULES:
                 {feedback.nextSteps?.map((s, i) => <p key={i} style={{ fontSize: 12, color: S.gray600, marginBottom: 6, lineHeight: 1.4 }}>{i+1}. {s}</p>)}
               </>, { marginBottom: 20 })}
               <div style={{ display: "flex", gap: 10 }}>
-                {btn("Practice Again", () => reset(false), true)}
-                {btn("New Interview", () => reset(true), false)}
+                {btn("Practice Again", () => reset(false), true, false, true)}
+                {btn("New Interview", () => reset(true), false, false, false)}
               </div>
             </>
           )}
